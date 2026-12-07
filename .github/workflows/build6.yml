@@ -1,0 +1,89 @@
+name: Build APK v6
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK
+        run: |
+          SM=$(command -v sdkmanager || true)
+          if [ -z "$SM" ]; then
+            for base in "$ANDROID_SDK_ROOT" "$ANDROID_HOME" "$HOME/Android/Sdk"; do
+              [ -n "$base" ] || continue
+              if [ -x "$base/cmdline-tools/latest/bin/sdkmanager" ]; then
+                SM="$base/cmdline-tools/latest/bin/sdkmanager"
+                break
+              fi
+            done
+          fi
+          if [ -z "$SM" ]; then echo "sdkmanager not found"; exit 1; fi
+          echo "sdkmanager: $SM"
+          yes | "$SM" --licenses > /dev/null 2>&1 || true
+          "$SM" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Extract, patch and build
+        run: |
+          mkdir -p src
+          for z in *.zip; do
+            [ -e "$z" ] || continue
+            unzip -q "$z" -d src
+          done
+          SETTINGS=$(find src -name settings.gradle.kts -print -quit)
+          if [ -z "$SETTINGS" ]; then echo "settings.gradle.kts not found"; exit 1; fi
+          ROOT=$(dirname "$SETTINGS")
+          echo "project root: $ROOT"
+          cd "$ROOT"
+          F=app/src/main/java/com/yuanbao/videoinspect/VideoInspector.java
+
+          # Fix 1: KEY_DISPLAY_WIDTH / KEY_DISPLAY_HEIGHT are NOT public
+          # MediaFormat constants. Replacing them with a harmless literal
+          # keeps the fallback value inside getInt() exactly as before.
+          # All other MediaFormat.KEY_* stay untouched (they are valid).
+          sed -i -e 's/MediaFormat\.KEY_DISPLAY_WIDTH/"display-width"/g' \
+                 -e 's/MediaFormat\.KEY_DISPLAY_HEIGHT/"display-height"/g' "$F"
+
+          # Fix 2: MediaExtractor.getSampleSize() returns long on API 34.
+          sed -i '/^[[:space:]]*int size;[[:space:]]*$/s/int/long/' "$F"
+
+          echo "patched lines:"
+          grep -n 'long size;\|display-width\|display-height' "$F"
+          echo "remaining MediaFormat.KEY_ (should be valid ones only):"
+          grep -Rho 'MediaFormat\.KEY_[A-Z_0-9]*' app/src/main/java | sort -u
+
+          if [ -z "$ANDROID_HOME" ] || [ ! -d "$ANDROID_HOME/platforms" ]; then
+            for c in /usr/local/lib/android/sdk "$HOME/Android/Sdk"; do
+              if [ -d "$c/platforms" ]; then export ANDROID_HOME="$c"; break; fi
+            done
+          fi
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+          gradle assembleDebug --no-daemon --console=plain > build.log 2>&1 || {
+            echo "========== JAVAC ERRORS (FROM TOP) =========="
+            grep -n -A 4 -E "error:|cannot find symbol|FAILURE:|What went wrong" build.log | head -60
+            echo "========== LOG TAIL =========="
+            tail -15 build.log
+            echo "========== END OF DIAGNOSTICS =========="
+            exit 1
+          }
+          echo "========== BUILD OK =========="
+          tail -8 build.log
+          APK=$(find . -name app-debug.apk -print -quit)
+          echo "APK=$APK"
+          cp "$APK" "$GITHUB_WORKSPACE/app-debug.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VideoCheck-APK
+          path: app-debug.apk
+          if-no-files-found: error
