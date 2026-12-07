@@ -1,0 +1,44 @@
+name: 编译可安装 APK（兼容版）
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: 安装 Android SDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: 自动识别源码包并编译
+        run: |
+          mkdir -p src
+          for z in *.zip; do
+            [ -e "$z" ] || continue
+            echo "解压: $z"
+            unzip -q "$z" -d src
+          done
+          SETTINGS=$(find src -name settings.gradle.kts -print -quit)
+          if [ -z "$SETTINGS" ]; then
+            echo "没找到 settings.gradle.kts，请确认仓库里已有源码 zip"
+            exit 1
+          fi
+          ROOT=$(dirname "$SETTINGS")
+          echo "工程根目录: $ROOT"
+          cd "$ROOT"
+          gradle assembleDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VideoCheck-APK
+          path: src/**/app-debug.apk
+          if-no-files-found: error
