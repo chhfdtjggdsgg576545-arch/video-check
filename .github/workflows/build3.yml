@@ -1,0 +1,51 @@
+name: Build APK v3
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK
+        run: |
+          SM=$(command -v sdkmanager || true)
+          if [ -z "$SM" ]; then
+            for base in "$ANDROID_SDK_ROOT" "$ANDROID_HOME" "$HOME/Android/Sdk"; do
+              [ -n "$base" ] || continue
+              if [ -x "$base/cmdline-tools/latest/bin/sdkmanager" ]; then
+                SM="$base/cmdline-tools/latest/bin/sdkmanager"
+                break
+              fi
+            done
+          fi
+          if [ -z "$SM" ]; then echo "sdkmanager not found"; exit 1; fi
+          echo "sdkmanager: $SM"
+          yes | "$SM" --licenses > /dev/null 2>&1 || true
+          "$SM" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Extract and build
+        run: |
+          mkdir -p src
+          for z in *.zip; do
+            [ -e "$z" ] || continue
+            unzip -q "$z" -d src
+          done
+          SETTINGS=$(find src -name settings.gradle.kts -print -quit)
+          if [ -z "$SETTINGS" ]; then echo "settings.gradle.kts not found"; exit 1; fi
+          ROOT=$(dirname "$SETTINGS")
+          echo "project root: $ROOT"
+          cd "$ROOT"
+          gradle assembleDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VideoCheck-APK
+          path: src/**/app-debug.apk
+          if-no-files-found: error
